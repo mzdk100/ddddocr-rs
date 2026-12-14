@@ -37,12 +37,12 @@ cargo add ddddocr
 ### 基本使用
 
 ```rust
-use ddddocr::DdddOcr;
+use ddddocr::{DdddOcr, get_ort_environment_or_init};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 使用模型文件初始化 OCR
-    let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+    let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
 
     // 读取验证码图片
     let image_bytes = std::fs::read("captcha.png")?;
@@ -60,10 +60,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 库提供了自定义错误类型以便更好地处理错误：
 
 ```rust
-use ddddocr::{DdddOcr, DdddOcrError};
+use ddddocr::{DdddOcr, DdddOcrError, get_ort_environment_or_init};
 
 async fn recognize_captcha(image_data: &[u8]) -> Result<String, DdddOcrError> {
-    let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+    let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
     ocr.classification(image_data).await
 }
 

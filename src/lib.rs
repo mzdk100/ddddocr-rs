@@ -15,12 +15,12 @@
 //! ## Quick Start
 //!
 //! ```rust,no_run
-//! use ddddocr::DdddOcr;
+//! use ddddocr::{get_ort_environment_or_init, DdddOcr};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Initialize the OCR with the model file
-//!     let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+//!     let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
 //!
 //!     // Read the captcha image
 //!     let image_bytes = std::fs::read("captcha.png")?;
@@ -38,22 +38,24 @@
 //! The library uses a custom error type [`DdddOcrError`] for all operations:
 //!
 //! ```rust,no_run
-//! use ddddocr::{DdddOcr, DdddOcrError};
+//! use ddddocr::{get_ort_environment_or_init, DdddOcr, DdddOcrError};
 //!
 //! async fn recognize_captcha(image_data: &[u8]) -> Result<String, DdddOcrError> {
-//!     let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+//!     let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
 //!     ocr.classification(image_data).await
 //! }
 //! ```
 
 use {
-    image::{imageops::FilterType, load_from_memory, ImageError},
+    image::{ImageError, imageops::FilterType, load_from_memory},
     ort::{
-        session::{RunOptions, Session},
-        value::Value,
         Error as OrtError,
+        environment::Environment,
+        init,
+        session::{RunOptions, Session, SessionInputValue, SessionInputs},
+        value::{PrimitiveTensorElementType, TensorValueType, Value},
     },
-    std::{collections::HashMap, path::Path},
+    std::{fmt::Debug, path::Path, sync::OnceLock},
     thiserror::Error,
 };
 
@@ -71,11 +73,44 @@ pub enum DdddOcrError {
     Ort(#[from] OrtError),
 }
 
+static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
+
+/// 获取 ORT 环境，如果尚未初始化，则返回错误
+pub fn get_ort_environment() -> Result<&'static Environment, DdddOcrError> {
+    ENVIRONMENT.get().ok_or(DdddOcrError::Ort(OrtError::new(
+        "Environment is not initialized.",
+    )))
+}
+
+/// 获取 ORT 环境，如果尚未初始化，则初始化并返回
+pub fn get_ort_environment_or_init() -> Result<&'static Environment, DdddOcrError> {
+    if ENVIRONMENT.get().is_none() {
+        let env = init().build()?;
+        ENVIRONMENT.set(env).map_err(|e| {
+            DdddOcrError::Ort(OrtError::new(format!(
+                "Failed to initialize ORT environment: {:?}",
+                e
+            )))
+        })?;
+    }
+    get_ort_environment()
+}
+
+/// 从形状和数据构造 [`SessionInputValue`]
+fn to_input<T>(shape: Vec<usize>, data: Vec<T>) -> Result<SessionInputValue<'static>, DdddOcrError>
+where
+    T: PrimitiveTensorElementType + Debug + Clone + 'static,
+{
+    Ok(SessionInputValue::Owned(
+        Value::<TensorValueType<T>>::from_array((shape, data))?.into_dyn(),
+    ))
+}
+
 /// Character set data for OCR decoding.
 ///
 /// This array maps character indices to their corresponding string representations,
 /// used to decode the output tensor from the ONNX model.
-const CHARSET_DATA: [&str; 8210] = include!("../charset.json");
+static CHARSET_DATA: [&str; 8210] = include!("../charset.json");
 
 /// Main OCR struct for captcha recognition.
 ///
@@ -85,11 +120,11 @@ const CHARSET_DATA: [&str; 8210] = include!("../charset.json");
 /// # Examples
 ///
 /// ```rust,no_run
-/// use ddddocr::DdddOcr;
+/// use ddddocr::{get_ort_environment_or_init, DdddOcr};
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+///     let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
 ///     let image_bytes = std::fs::read("test.png")?;
 ///     let result = ocr.classification(&image_bytes).await?;
 ///     println!("{}", result);
@@ -107,6 +142,7 @@ impl DdddOcr {
     /// # Arguments
     ///
     /// * `model_path` - Path to the ONNX model file (.onnx)
+    /// * `env` - ORT environment
     ///
     /// # Returns
     ///
@@ -121,17 +157,17 @@ impl DdddOcr {
     /// # Examples
     ///
     /// ```rust,no_run
-    /// use ddddocr::DdddOcr;
+    /// use ddddocr::{DdddOcr, get_ort_environment_or_init};
     ///
-    /// let ocr = DdddOcr::new("ddddocr.onnx")?;
+    /// let ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new<P>(model_path: P) -> Result<Self, DdddOcrError>
+    pub fn new<P>(model_path: P, env: &Environment) -> Result<Self, DdddOcrError>
     where
         P: AsRef<Path>,
     {
         // Load ONNX session
-        let session = Session::builder()?.commit_from_file(model_path)?;
+        let session = Session::builder(env)?.commit_from_file(model_path)?;
 
         Ok(DdddOcr { session })
     }
@@ -165,11 +201,11 @@ impl DdddOcr {
     /// # Examples
     ///
     /// ```rust,no_run
-    /// use ddddocr::DdddOcr;
+    /// use ddddocr::{get_ort_environment_or_init, DdddOcr};
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ///     let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+    ///     let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
     ///     let image_bytes = std::fs::read("captcha.png")?;
     ///     let text = ocr.classification(&image_bytes).await?;
     ///     println!("Recognized: {}", text);
@@ -200,10 +236,11 @@ impl DdddOcr {
 
         // Create input tensor: shape [1, 1, height, width] (NCHW format)
         let shape = vec![1usize, 1, height, width];
-        let input_value = Value::from_array((shape, img_data))?;
+        let input_value = to_input(shape, img_data)?;
 
         // Run inference
-        let inputs = HashMap::from([("input1".to_string(), input_value)]);
+        let inputs: Vec<(&str, SessionInputValue<'static>)> = vec![("input1", input_value)];
+        let inputs = SessionInputs::from(inputs);
         let run_options = RunOptions::new()?;
         let outputs = self.session.run_async(inputs, &run_options)?.await?;
 

@@ -37,12 +37,12 @@ cargo add ddddocr
 ### Basic Usage
 
 ```rust
-use ddddocr::DdddOcr;
+use ddddocr::{DdddOcr, get_ort_environment_or_init};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize the OCR with the model file
-    let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+    let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
 
     // Read the captcha image
     let image_bytes = std::fs::read("captcha.png")?;
@@ -60,10 +60,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 The library provides a custom error type for better error handling:
 
 ```rust
-use ddddocr::{DdddOcr, DdddOcrError};
+use ddddocr::{DdddOcr, DdddOcrError, get_ort_environment_or_init};
 
 async fn recognize_captcha(image_data: &[u8]) -> Result<String, DdddOcrError> {
-    let mut ocr = DdddOcr::new("ddddocr.onnx")?;
+    let mut ocr = DdddOcr::new("ddddocr.onnx", get_ort_environment_or_init()?)?;
     ocr.classification(image_data).await
 }
 
